@@ -14,7 +14,8 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
-- Health check: `GET http://localhost:8082/actuator/health`
+- Web UI (Angular + Tailwind Cosmic UI): `http://localhost:4202`
+- API Health check: `GET http://localhost:8082/actuator/health`
 - Swagger UI (when `SPRINGDOC_ENABLED=true`): `http://localhost:8082/swagger-ui/index.html`
 
 ---

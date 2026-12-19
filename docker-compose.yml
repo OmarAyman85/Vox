@@ -47,6 +47,17 @@ services:
     volumes:
       - vox_storage:/data/storage
 
+  frontend:
+    build: ./frontend
+    container_name: vox-frontend
+    restart: unless-stopped
+    logging: *default-logging
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "${VOX_WEB_PORT:-4202}:80"
+
 volumes:
   vox_pg_data:
   vox_storage:

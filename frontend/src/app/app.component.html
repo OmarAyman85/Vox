@@ -1,0 +1,229 @@
+@if (!vox.token()) {
+  <!-- Cosmic Sign-In / Connect Screen -->
+  <div class="min-h-screen flex items-center justify-center p-6">
+    <div class="glass-panel rounded-2xl w-full max-w-md p-8 shadow-2xl">
+      <div class="flex items-center gap-3 mb-2">
+        <div class="w-10 h-10 rounded-xl flex items-center justify-center font-mono font-bold text-[#020617]"
+             style="background: var(--nebula-gradient)">V</div>
+        <div>
+          <h1 class="text-2xl font-extrabold tracking-tight nebula-text">VOX</h1>
+          <p class="text-xs font-mono uppercase tracking-widest text-slate-400">Real-Time WebSocket Chat</p>
+        </div>
+      </div>
+
+      <p class="text-sm text-slate-400 mt-4 mb-6">
+        Sign in with your <span class="text-cyan-400 font-medium">Authy</span> account or connect directly with any HS256 Bearer JWT.
+      </p>
+
+      <!-- Mode switch -->
+      <div class="grid grid-cols-2 gap-2 p-1 rounded-xl bg-slate-950/70 border border-white/10 mb-6">
+        <button type="button"
+                (click)="authMode.set('authy')"
+                class="py-2 rounded-lg text-xs font-semibold transition-all"
+                [class]="authMode() === 'authy' ? 'bg-slate-800 text-cyan-300 shadow' : 'text-slate-400 hover:text-white'">
+          Authy Login
+        </button>
+        <button type="button"
+                (click)="authMode.set('jwt')"
+                class="py-2 rounded-lg text-xs font-semibold transition-all"
+                [class]="authMode() === 'jwt' ? 'bg-slate-800 text-cyan-300 shadow' : 'text-slate-400 hover:text-white'">
+          Paste JWT
+        </button>
+      </div>
+
+      @if (authError()) {
+        <div class="mb-4 px-3.5 py-2.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs">
+          {{ authError() }}
+        </div>
+      }
+
+      @if (authMode() === 'authy') {
+        <form (ngSubmit)="signInWithAuthy()" class="space-y-4">
+          <div>
+            <label class="block text-[11px] font-mono uppercase tracking-wider text-slate-400 mb-1.5">Authy Server URL</label>
+            <input [(ngModel)]="authyUrlInput" name="authyUrl" type="url" required
+                   class="w-full px-3.5 py-2.5 rounded-xl bg-slate-950/80 border border-white/10 text-sm text-white outline-none focus:border-cyan-400" />
+          </div>
+          <div>
+            <label class="block text-[11px] font-mono uppercase tracking-wider text-slate-400 mb-1.5">Email</label>
+            <input [(ngModel)]="emailInput" name="email" type="email" required placeholder="you@example.com"
+                   class="w-full px-3.5 py-2.5 rounded-xl bg-slate-950/80 border border-white/10 text-sm text-white outline-none focus:border-cyan-400" />
+          </div>
+          <div>
+            <label class="block text-[11px] font-mono uppercase tracking-wider text-slate-400 mb-1.5">Password</label>
+            <input [(ngModel)]="passwordInput" name="password" type="password" required placeholder="••••••••"
+                   class="w-full px-3.5 py-2.5 rounded-xl bg-slate-950/80 border border-white/10 text-sm text-white outline-none focus:border-cyan-400" />
+          </div>
+          <button type="submit" [disabled]="authBusy()" class="w-full py-2.5 rounded-xl text-sm nebula-btn">
+            {{ authBusy() ? 'Connecting…' : 'Sign in & Connect' }}
+          </button>
+        </form>
+      } @else {
+        <form (ngSubmit)="connectWithJwt()" class="space-y-4">
+          <div>
+            <label class="block text-[11px] font-mono uppercase tracking-wider text-slate-400 mb-1.5">Bearer Access Token</label>
+            <textarea [(ngModel)]="jwtInput" name="jwt" rows="4" required placeholder="eyJhbGciOiJIUzI1NiIs..."
+                      class="w-full px-3.5 py-2.5 rounded-xl bg-slate-950/80 border border-white/10 text-xs font-mono text-cyan-200 outline-none focus:border-cyan-400"></textarea>
+          </div>
+          <button type="submit" class="w-full py-2.5 rounded-xl text-sm nebula-btn">
+            Connect WebSocket
+          </button>
+        </form>
+      }
+    </div>
+  </div>
+} @else {
+  <!-- Full-Screen Cosmic Chat Workspace -->
+  <div class="h-screen flex flex-col">
+    <!-- Top bar -->
+    <header class="h-14 px-5 border-b border-white/10 bg-slate-950/80 backdrop-blur-md flex items-center justify-between shrink-0">
+      <div class="flex items-center gap-3">
+        <div class="w-8 h-8 rounded-lg flex items-center justify-center font-mono font-bold text-[#020617] text-sm"
+             style="background: var(--nebula-gradient)">V</div>
+        <span class="font-extrabold tracking-tight text-lg nebula-text">VOX</span>
+        <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-mono border"
+              [class]="vox.connected() ? 'bg-cyan-500/10 border-cyan-400/30 text-cyan-300' : 'bg-rose-500/10 border-rose-400/30 text-rose-300'">
+          <span class="w-1.5 h-1.5 rounded-full" [class]="vox.connected() ? 'bg-cyan-400' : 'bg-rose-400'"></span>
+          {{ vox.connected() ? 'LIVE' : 'OFFLINE' }}
+        </span>
+      </div>
+
+      <div class="flex items-center gap-3">
+        <span class="text-xs font-mono text-slate-400 hidden sm:inline">{{ vox.currentUser() }}</span>
+        <button type="button" (click)="vox.logout()"
+                class="px-3 py-1.5 rounded-lg border border-white/10 text-xs text-slate-300 hover:border-cyan-400/40 hover:text-white transition">
+          Disconnect
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Split Pane -->
+    <div class="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-[320px_1fr]">
+      <!-- Sidebar -->
+      <aside class="border-r border-white/10 bg-slate-900/50 backdrop-blur-md flex flex-col min-h-0"
+             [class.hidden]="vox.activePartner() !== null"
+             [class.md:flex]="true">
+        <div class="p-3.5 border-b border-white/10 flex items-center gap-2">
+          <input [value]="searchQuery()" (input)="searchQuery.set($any($event.target).value)"
+                 placeholder="Search conversations…"
+                 class="flex-1 px-3 py-2 rounded-xl bg-slate-950/80 border border-white/10 text-xs text-white outline-none focus:border-cyan-400" />
+          <button type="button" (click)="newChatOpen.set(!newChatOpen())" title="New conversation"
+                  class="px-3 py-2 rounded-xl nebula-btn text-xs">+ New</button>
+        </div>
+
+        @if (newChatOpen()) {
+          <form (ngSubmit)="startNewChat()" class="p-3 border-b border-white/10 bg-slate-950/60 flex gap-2">
+            <input [(ngModel)]="newPartnerInput" name="newPartner" placeholder="Partner user ID / username"
+                   class="flex-1 px-3 py-1.5 rounded-lg bg-slate-900 border border-white/10 text-xs text-white outline-none focus:border-cyan-400" />
+            <button type="submit" class="px-3 py-1.5 rounded-lg bg-cyan-400/20 border border-cyan-400/40 text-cyan-300 text-xs font-semibold">Go</button>
+          </form>
+        }
+
+        <div class="flex-1 overflow-y-auto divide-y divide-white/5">
+          @for (c of filteredConversations(); track c.partner) {
+            <button type="button" (click)="openChat(c.partner)"
+                    class="w-full px-4 py-3 text-left flex items-center gap-3 hover:bg-white/5 transition"
+                    [ngClass]="vox.activePartner() === c.partner ? 'bg-cyan-500/10' : ''">
+              <div class="w-10 h-10 rounded-full flex items-center justify-center font-mono text-xs font-bold text-[#020617] shrink-0"
+                   style="background: var(--nebula-gradient)">
+                {{ initials(c.partner) }}
+              </div>
+              <div class="flex-1 min-w-0">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="font-semibold text-sm text-slate-100 truncate">{{ c.partner }}</span>
+                  @if (c.unreadCount > 0) {
+                    <span class="px-1.5 py-0.5 rounded-full bg-cyan-400 text-[#020617] text-[10px] font-bold">{{ c.unreadCount }}</span>
+                  }
+                </div>
+                <p class="text-xs text-slate-400 truncate mt-0.5">
+                  @if (c.lastSenderId === vox.currentUser()) { <span class="text-slate-500">You: </span> }
+                  {{ c.lastMessageType === 'IMAGE' ? (c.lastMessage || '📷 Photo') : c.lastMessage }}
+                </p>
+              </div>
+            </button>
+          } @empty {
+            <div class="p-8 text-center text-xs text-slate-500">
+              No conversations yet. Click <span class="text-cyan-400">+ New</span> to start chatting.
+            </div>
+          }
+        </div>
+      </aside>
+
+      <!-- Active Thread -->
+      <main class="flex flex-col min-h-0 bg-slate-950/40">
+        @if (!vox.activePartner()) {
+          <div class="flex-1 flex flex-col items-center justify-center p-8 text-center">
+            <div class="w-16 h-16 rounded-2xl flex items-center justify-center font-mono text-2xl font-bold text-[#020617] mb-4 shadow-lg"
+                 style="background: var(--nebula-gradient)">V</div>
+            <h2 class="text-xl font-bold nebula-text">Select a conversation</h2>
+            <p class="text-sm text-slate-400 mt-1 max-w-xs">
+              Real-time STOMP WebSocket messaging with live typing indicators, read receipts, and image attachments.
+            </p>
+          </div>
+        } @else {
+          <!-- Thread header -->
+          <div class="h-14 px-5 border-b border-white/10 bg-slate-900/60 backdrop-blur-md flex items-center justify-between shrink-0">
+            <div class="flex items-center gap-3">
+              <button type="button" (click)="vox.activePartner.set(null)"
+                      class="md:hidden px-2 py-1 rounded-lg border border-white/10 text-xs text-slate-300">←</button>
+              <div class="w-9 h-9 rounded-full flex items-center justify-center font-mono text-xs font-bold text-[#020617]"
+                   style="background: var(--nebula-gradient)">
+                {{ initials(vox.activePartner()!) }}
+              </div>
+              <div>
+                <div class="font-semibold text-sm text-white">{{ vox.activePartner() }}</div>
+                @if (activePartnerTyping()) {
+                  <div class="text-[11px] text-cyan-400 font-mono">typing…</div>
+                }
+              </div>
+            </div>
+          </div>
+
+          <!-- Messages -->
+          <div #messageScroll class="flex-1 overflow-y-auto p-5 space-y-3">
+            @for (m of vox.messages(); track m.id) {
+              <div class="flex" [class.justify-end]="m.senderId === vox.currentUser()">
+                <div class="max-w-[75%] rounded-2xl px-4 py-2.5 text-sm shadow"
+                     [class]="m.senderId === vox.currentUser()
+                       ? 'bg-gradient-to-br from-cyan-400/20 to-violet-400/20 border border-cyan-400/30 text-slate-100'
+                       : 'glass-panel text-slate-100'">
+                  @if (m.imageUrl) {
+                    <img [src]="m.imageUrl" alt="attachment" class="rounded-xl max-h-64 object-cover mb-2 border border-white/10" />
+                  }
+                  @if (m.content) {
+                    <p class="whitespace-pre-wrap break-words">{{ m.content }}</p>
+                  }
+                  <div class="mt-1 flex items-center justify-end gap-2 text-[10px] font-mono text-slate-400">
+                    <span>{{ m.createdAt | date:'shortTime' }}</span>
+                    @if (m.senderId === vox.currentUser()) {
+                      <span [class.text-cyan-400]="m.read">{{ m.read ? '✓✓' : '✓' }}</span>
+                      <button type="button" (click)="vox.deleteMessage(m.id)" class="hover:text-rose-400 transition" title="Delete">×</button>
+                    }
+                  </div>
+                </div>
+              </div>
+            }
+          </div>
+
+          <!-- Composer -->
+          @if (sendError()) {
+            <div class="px-5 py-1.5 text-xs text-rose-300 bg-rose-500/10 border-t border-rose-500/20">{{ sendError() }}</div>
+          }
+          <form (ngSubmit)="send()" class="p-3.5 border-t border-white/10 bg-slate-900/70 backdrop-blur-md flex items-center gap-2.5 shrink-0">
+            <label class="px-3 py-2.5 rounded-xl border border-white/10 bg-slate-950/70 text-slate-300 hover:border-cyan-400/50 hover:text-cyan-300 cursor-pointer text-xs transition"
+                   title="Attach image">
+              📷
+              <input type="file" accept="image/*" class="hidden" (change)="onFilePicked($event)" />
+            </label>
+            <input [(ngModel)]="draft" name="draft" (input)="onDraftInput()"
+                   placeholder="Write a message…"
+                   class="flex-1 px-4 py-2.5 rounded-xl bg-slate-950/80 border border-white/10 text-sm text-white outline-none focus:border-cyan-400" />
+            <button type="submit" [disabled]="!draft.trim()" class="px-5 py-2.5 rounded-xl text-sm nebula-btn">
+              Send
+            </button>
+          </form>
+        }
+      </main>
+    </div>
+  </div>
+}
