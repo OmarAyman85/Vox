@@ -1,0 +1,6 @@
+.env
+backend/target/
+backend/storage/
+.idea/
+*.iml
+.DS_Store
