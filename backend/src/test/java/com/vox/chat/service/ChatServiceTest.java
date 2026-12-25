@@ -12,6 +12,7 @@ import com.vox.chat.entity.Message;
 import com.vox.chat.entity.MessageType;
 import com.vox.chat.repository.MessageRepository;
 import com.vox.common.ApiException;
+import com.vox.common.RateLimiter;
 import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
@@ -31,7 +32,7 @@ class ChatServiceTest {
 
   @BeforeEach
   void setUp() {
-    service = new ChatService(messageRepository, messagingTemplate);
+    service = new ChatService(messageRepository, messagingTemplate, new RateLimiter());
   }
 
   @Test
@@ -57,19 +58,9 @@ class ChatServiceTest {
   }
 
   @Test
-  void getConversationsGroupsByPartnerAndCountsUnread() {
-    Message m1 = new Message("bob", "alice", MessageType.TEXT, "latest", null);
-    Message m2 = new Message("bob", "alice", MessageType.TEXT, "earlier", null);
-    Message m3 = new Message("alice", "carol", MessageType.TEXT, "hey carol", null);
-    when(messageRepository.findAllForUserOrderByCreatedAtDesc("alice")).thenReturn(List.of(m1, m2, m3));
-
-    var convos = service.getConversations("alice");
-
-    assertThat(convos).hasSize(2);
-    assertThat(convos.get(0).partner()).isEqualTo("bob");
-    assertThat(convos.get(0).unreadCount()).isEqualTo(2);
-    assertThat(convos.get(1).partner()).isEqualTo("carol");
-    assertThat(convos.get(1).unreadCount()).isEqualTo(0);
+  void sendRejectsImageUrlsThatWereNotUploadedHere() {
+    assertThatThrownBy(() -> service.send("alice", new SendMessageRequest("bob", "", "IMAGE", "https://evil.example/pixel.png")))
+        .isInstanceOf(ApiException.class);
   }
 
   @Test

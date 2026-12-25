@@ -4,10 +4,7 @@ import com.vox.chat.dto.ConversationSummary;
 import com.vox.chat.dto.MessageResponse;
 import com.vox.chat.dto.SendMessageRequest;
 import com.vox.chat.service.ChatService;
-import com.vox.common.ApiException;
-import com.vox.common.RateLimiter;
 import java.security.Principal;
-import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import org.springframework.http.HttpStatus;
@@ -18,15 +15,10 @@ import org.springframework.web.bind.annotation.*;
 @RequestMapping("/api/v1")
 public class ChatController {
 
-  private static final int MAX_MESSAGES_PER_MIN = 120;
-  private static final Duration WINDOW = Duration.ofMinutes(1);
-
   private final ChatService chatService;
-  private final RateLimiter rateLimiter;
 
-  public ChatController(ChatService chatService, RateLimiter rateLimiter) {
+  public ChatController(ChatService chatService) {
     this.chatService = chatService;
-    this.rateLimiter = rateLimiter;
   }
 
   @GetMapping("/conversations")
@@ -51,9 +43,6 @@ public class ChatController {
   @PostMapping("/messages")
   @ResponseStatus(HttpStatus.CREATED)
   public MessageResponse send(@RequestBody SendMessageRequest req, Principal principal) {
-    if (!rateLimiter.allow("vox-send:" + principal.getName(), MAX_MESSAGES_PER_MIN, WINDOW)) {
-      throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "Sending too fast. Please slow down.");
-    }
     return chatService.send(principal.getName(), req);
   }
 

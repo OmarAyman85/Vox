@@ -18,11 +18,25 @@ public interface MessageRepository extends JpaRepository<Message, Long> {
       ORDER BY m.createdAt DESC, m.id DESC""")
   Page<Message> findThread(@Param("me") String me, @Param("partner") String partner, Pageable pageable);
 
+  /** Newest message of each conversation, one row per partner. */
+  @Query(nativeQuery = true, value = """
+      SELECT DISTINCT ON (t.partner) t.*
+      FROM (SELECT m.*, CASE WHEN m.sender_id = :me THEN m.receiver_id ELSE m.sender_id END AS partner
+            FROM messages m
+            WHERE m.sender_id = :me OR m.receiver_id = :me) t
+      ORDER BY t.partner, t.created_at DESC, t.id DESC""")
+  List<Message> findLatestPerConversation(@Param("me") String me);
+
+  interface UnreadCount {
+    String getPartner();
+    long getUnread();
+  }
+
   @Query("""
-      SELECT m FROM Message m
-      WHERE m.senderId = :me OR m.receiverId = :me
-      ORDER BY m.createdAt DESC, m.id DESC""")
-  List<Message> findAllForUserOrderByCreatedAtDesc(@Param("me") String me);
+      SELECT m.senderId AS partner, COUNT(m) AS unread FROM Message m
+      WHERE m.receiverId = :me AND m.read = false
+      GROUP BY m.senderId""")
+  List<UnreadCount> countUnreadByPartner(@Param("me") String me);
 
   @Modifying
   @Query("""

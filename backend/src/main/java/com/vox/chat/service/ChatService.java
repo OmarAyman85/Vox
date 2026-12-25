@@ -1,5 +1,14 @@
 package com.vox.chat.service;
 
+import com.vox.chat.repository.MessageRepository.UnreadCount;
+import com.vox.common.RateLimiter;
+import java.time.Duration;
+import java.util.Comparator;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import org.springframework.http.HttpStatus;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import com.vox.chat.dto.ConversationSummary;
 import com.vox.chat.dto.MessageResponse;
 import com.vox.chat.dto.SendMessageRequest;
@@ -17,38 +26,35 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class ChatService {
 
+  private static final int MAX_MESSAGES_PER_MIN = 120;
+  private static final Pattern UPLOADED_IMAGE = Pattern.compile("/storage/chat/[0-9a-f-]{36}\\.(jpg|png|gif|webp)");
+
   private final MessageRepository messageRepository;
   private final SimpMessagingTemplate messagingTemplate;
+  private final RateLimiter rateLimiter;
 
-  public ChatService(MessageRepository messageRepository, SimpMessagingTemplate messagingTemplate) {
+  public ChatService(MessageRepository messageRepository, SimpMessagingTemplate messagingTemplate, RateLimiter rateLimiter) {
+    this.rateLimiter = rateLimiter;
     this.messageRepository = messageRepository;
     this.messagingTemplate = messagingTemplate;
   }
 
   @Transactional(readOnly = true)
   public List<ConversationSummary> getConversations(String me) {
-    List<Message> all = messageRepository.findAllForUserOrderByCreatedAtDesc(me);
-    Map<String, Message> latestByPartner = new LinkedHashMap<>();
-    Map<String, Long> unreadByPartner = new HashMap<>();
+    Map<String, Long> unread = messageRepository.countUnreadByPartner(me).stream()
+        .collect(Collectors.toMap(UnreadCount::getPartner, UnreadCount::getUnread));
 
-    for (Message m : all) {
-      String partner = m.getSenderId().equals(me) ? m.getReceiverId() : m.getSenderId();
-      latestByPartner.putIfAbsent(partner, m);
-      if (m.getReceiverId().equals(me) && !m.isRead()) {
-        unreadByPartner.merge(partner, 1L, Long::sum);
-      }
-    }
-
-    return latestByPartner.entrySet().stream()
-        .map(e -> {
-          Message last = e.getValue();
+    return messageRepository.findLatestPerConversation(me).stream()
+        .sorted(Comparator.comparing(Message::getCreatedAt).reversed())
+        .map(last -> {
+          String partner = last.getSenderId().equals(me) ? last.getReceiverId() : last.getSenderId();
           return new ConversationSummary(
-              e.getKey(),
+              partner,
               last.getContent(),
               last.getType().name(),
               last.getSenderId(),
               last.getCreatedAt(),
-              unreadByPartner.getOrDefault(e.getKey(), 0L));
+              unread.getOrDefault(partner, 0L));
         })
         .toList();
   }
@@ -70,10 +76,17 @@ public class ChatService {
 
   @Transactional
   public MessageResponse send(String senderId, SendMessageRequest req) {
+    // Checked here so REST and STOMP share one limit
+    if (!rateLimiter.allow("vox-send:" + senderId, MAX_MESSAGES_PER_MIN, Duration.ofMinutes(1))) {
+      throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "Sending too fast. Please slow down.");
+    }
     if (req == null || req.receiverId() == null || req.receiverId().isBlank()) {
       throw new ApiException(422, "receiverId is required");
     }
     String receiver = req.receiverId().trim();
+    if (receiver.length() > 128) {
+      throw new ApiException(422, "receiverId is too long");
+    }
     if (receiver.equals(senderId)) {
       throw new ApiException(422, "Cannot message yourself");
     }
@@ -87,6 +100,10 @@ public class ChatService {
     if (type == MessageType.IMAGE && imageUrl == null) {
       throw new ApiException(422, "imageUrl is required for IMAGE messages");
     }
+    // Arbitrary URLs would let a sender track the reader's IP address
+    if (imageUrl != null && !UPLOADED_IMAGE.matcher(imageUrl).matches()) {
+      throw new ApiException(422, "imageUrl must come from the upload endpoint");
+    }
     if (content.length() > 4000) {
       throw new ApiException(422, "Message content exceeds 4000 characters");
     }
@@ -95,8 +112,10 @@ public class ChatService {
     MessageResponse dto = MessageResponse.from(saved);
 
     // Push live to receiver and echo to sender's other connected tabs/devices
-    messagingTemplate.convertAndSendToUser(receiver, "/queue/dm", dto);
-    messagingTemplate.convertAndSendToUser(senderId, "/queue/dm", dto);
+    afterCommit(() -> {
+      messagingTemplate.convertAndSendToUser(receiver, "/queue/dm", dto);
+      messagingTemplate.convertAndSendToUser(senderId, "/queue/dm", dto);
+    });
     return dto;
   }
 
@@ -104,7 +123,8 @@ public class ChatService {
   public int markRead(String me, String partner) {
     int updated = messageRepository.markThreadRead(me, partner);
     if (updated > 0) {
-      messagingTemplate.convertAndSendToUser(partner, "/queue/read", Map.of("reader", me, "count", updated));
+      afterCommit(() ->
+          messagingTemplate.convertAndSendToUser(partner, "/queue/read", Map.of("reader", me, "count", updated)));
     }
     return updated;
   }
@@ -122,5 +142,19 @@ public class ChatService {
   @Transactional(readOnly = true)
   public long unreadCount(String me) {
     return messageRepository.countByReceiverIdAndReadFalse(me);
+  }
+
+  /** Never announce a message that a rollback could still erase. */
+  private static void afterCommit(Runnable push) {
+    if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+      push.run();
+      return;
+    }
+    TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+      @Override
+      public void afterCommit() {
+        push.run();
+      }
+    });
   }
 }

@@ -20,6 +20,7 @@ export class AppComponent {
   emailInput = '';
   passwordInput = '';
   jwtInput = '';
+  mfaCode = '';
   readonly authError = signal<string | null>(null);
   readonly authBusy = signal(false);
 
@@ -46,7 +47,9 @@ export class AppComponent {
     this.authError.set(null);
     this.authBusy.set(true);
     try {
-      await this.vox.loginWithAuthy(this.authyUrlInput, this.emailInput, this.passwordInput);
+      if (this.vox.mfaToken()) await this.vox.submitMfa(this.mfaCode.trim());
+      else await this.vox.loginWithAuthy(this.authyUrlInput, this.emailInput, this.passwordInput);
+      this.mfaCode = '';
       this.passwordInput = '';
     } catch (e: unknown) {
       const msg = (e as { error?: { message?: string }; message?: string })?.error?.message

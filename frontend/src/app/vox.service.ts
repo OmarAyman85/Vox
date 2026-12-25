@@ -1,7 +1,7 @@
 import { Injectable, inject, signal, computed } from '@angular/core';
-import { HttpClient, HttpHeaders } from '@angular/common/http';
+import { HttpClient, HttpErrorResponse, HttpHeaders } from '@angular/common/http';
 import { Client, IMessage } from '@stomp/stompjs';
-import { firstValueFrom } from 'rxjs';
+import { Observable, firstValueFrom } from 'rxjs';
 
 export interface VoxMessage {
   id: number;
@@ -23,7 +23,6 @@ export interface ConversationSummary {
   unreadCount: number;
 }
 
-const TOKEN_KEY = 'vox_access_token';
 const AUTHY_URL_KEY = 'vox_authy_url';
 
 @Injectable({ providedIn: 'root' })
@@ -32,7 +31,11 @@ export class VoxService {
   private stomp: Client | null = null;
   private typingTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
-  readonly token = signal<string | null>(localStorage.getItem(TOKEN_KEY));
+  // In memory only: an XSS bug could read localStorage
+  readonly token = signal<string | null>(null);
+  readonly mfaToken = signal<string | null>(null);
+  private refreshTimer?: ReturnType<typeof setTimeout>;
+  private refreshing: Promise<void> | null = null;
   readonly authyUrl = signal<string>(localStorage.getItem(AUTHY_URL_KEY) || 'http://localhost:8080');
   readonly currentUser = computed(() => this.extractSubject(this.token()));
   readonly connected = signal(false);
@@ -48,10 +51,8 @@ export class VoxService {
   );
 
   constructor() {
-    if (this.token()) {
-      this.connect();
-      this.loadConversations();
-    }
+    // The HttpOnly Authy cookie outlives a page reload; the access token does not
+    if (localStorage.getItem(AUTHY_URL_KEY)) this.refresh().catch(() => {});
   }
 
   private headers(): HttpHeaders {
@@ -65,28 +66,74 @@ export class VoxService {
     this.authyUrl.set(base);
 
     const res = await firstValueFrom(
-      this.http.post<{ accessToken?: string; mfaToken?: string }>(`${base}/api/auth/login`, { email, password }),
+      this.http.post<{ accessToken?: string; mfaToken?: string }>(`${base}/api/auth/login`, { email, password }, { withCredentials: true }),
     );
-    if (!res.accessToken) {
-      throw new Error(res.mfaToken ? 'MFA is enabled on this account — complete login in Authy and paste your JWT.' : 'No access token returned.');
-    }
+    if (res.accessToken) this.connectWithToken(res.accessToken);
+    else this.mfaToken.set(res.mfaToken ?? null);
+  }
+
+  async submitMfa(code: string): Promise<void> {
+    const res = await firstValueFrom(
+      this.http.post<{ accessToken: string }>(
+        `${this.authyUrl()}/api/auth/mfa/challenge`,
+        { mfaToken: this.mfaToken(), code },
+        { withCredentials: true },
+      ),
+    );
+    this.mfaToken.set(null);
     this.connectWithToken(res.accessToken);
+  }
+
+  /** Concurrent callers share one request: Authy treats a second use of the same cookie as theft. */
+  private refresh(): Promise<void> {
+    this.refreshing ??= firstValueFrom(
+      this.http.post<{ accessToken: string }>(`${this.authyUrl()}/api/auth/refresh`, {}, { withCredentials: true }),
+    )
+      .then(res => this.connectWithToken(res.accessToken))
+      .finally(() => (this.refreshing = null));
+    return this.refreshing;
+  }
+
+  /** Runs an API call, refreshing the token once if it has expired. */
+  private async call<T>(request: () => Observable<T>): Promise<T> {
+    try {
+      return await firstValueFrom(request());
+    } catch (e) {
+      if ((e as HttpErrorResponse).status !== 401) throw e;
+      try {
+        await this.refresh();
+      } catch {
+        this.endSession();
+        throw e;
+      }
+      return firstValueFrom(request());
+    }
   }
 
   connectWithToken(jwt: string): void {
     const clean = jwt.replace(/^Bearer\s+/i, '').trim();
     if (!this.extractSubject(clean)) {
-      throw new Error('Invalid JWT format (missing sub claim).');
+      throw new Error('Invalid JWT format (needs sub and exp claims).');
     }
-    localStorage.setItem(TOKEN_KEY, clean);
     this.token.set(clean);
+    clearTimeout(this.refreshTimer);
+    const expiresInMs = this.payload(clean)!['exp'] as number * 1000 - Date.now();
+    this.refreshTimer = setTimeout(() => this.refresh().catch(() => this.endSession()), Math.max(0, expiresInMs - 30_000));
     this.connect();
-    this.loadConversations();
   }
 
   logout(): void {
+    if (localStorage.getItem(AUTHY_URL_KEY)) {
+      this.http.post(`${this.authyUrl()}/api/auth/logout`, {}, { headers: this.headers(), withCredentials: true })
+        .subscribe({ error: () => {} });
+      localStorage.removeItem(AUTHY_URL_KEY);
+    }
+    this.endSession();
+  }
+
+  private endSession(): void {
     this.disconnect();
-    localStorage.removeItem(TOKEN_KEY);
+    clearTimeout(this.refreshTimer);
     this.token.set(null);
     this.conversations.set([]);
     this.activePartner.set(null);
@@ -108,6 +155,10 @@ export class VoxService {
       reconnectDelay: 3000,
       onConnect: () => {
         this.connected.set(true);
+        // Catch up on anything sent while disconnected
+        this.loadConversations();
+        const open = this.activePartner();
+        if (open) this.openThread(open).catch(() => {});
         client.subscribe('/user/queue/dm', (frame: IMessage) => {
           const msg: VoxMessage = JSON.parse(frame.body);
           this.handleIncomingMessage(msg);
@@ -144,7 +195,7 @@ export class VoxService {
   async loadConversations(): Promise<void> {
     if (!this.token()) return;
     try {
-      const list = await firstValueFrom(
+      const list = await this.call(() =>
         this.http.get<ConversationSummary[]>('/api/v1/conversations', { headers: this.headers() }),
       );
       this.conversations.set(list);
@@ -159,13 +210,13 @@ export class VoxService {
     this.activePartner.set(clean);
     this.loadingThread.set(true);
     try {
-      const res = await firstValueFrom(
+      const res = await this.call(() =>
         this.http.get<{ messages: VoxMessage[] }>(`/api/v1/messages/${encodeURIComponent(clean)}?page=1&limit=50`, {
           headers: this.headers(),
         }),
       );
       this.messages.set(res.messages);
-      await firstValueFrom(
+      await this.call(() =>
         this.http.post(`/api/v1/messages/${encodeURIComponent(clean)}/read`, {}, { headers: this.headers() }),
       );
       this.conversations.update(list =>
@@ -179,7 +230,7 @@ export class VoxService {
   async sendText(content: string): Promise<void> {
     const receiverId = this.activePartner();
     if (!receiverId || !content.trim()) return;
-    const msg = await firstValueFrom(
+    const msg = await this.call(() =>
       this.http.post<VoxMessage>(
         '/api/v1/messages',
         { receiverId, content: content.trim(), type: 'TEXT' },
@@ -194,10 +245,10 @@ export class VoxService {
     if (!receiverId) return;
     const form = new FormData();
     form.append('file', file);
-    const uploaded = await firstValueFrom(
+    const uploaded = await this.call(() =>
       this.http.post<{ url: string }>('/api/v1/media/upload', form, { headers: this.headers() }),
     );
-    const msg = await firstValueFrom(
+    const msg = await this.call(() =>
       this.http.post<VoxMessage>(
         '/api/v1/messages',
         { receiverId, content: caption.trim(), type: 'IMAGE', imageUrl: uploaded.url },
@@ -208,7 +259,7 @@ export class VoxService {
   }
 
   async deleteMessage(id: number): Promise<void> {
-    await firstValueFrom(this.http.delete(`/api/v1/messages/${id}`, { headers: this.headers() }));
+    await this.call(() => this.http.delete(`/api/v1/messages/${id}`, { headers: this.headers() }));
     this.messages.update(list => list.filter(m => m.id !== id));
     this.loadConversations();
   }
@@ -268,12 +319,14 @@ export class VoxService {
   }
 
   private extractSubject(jwt: string | null): string | null {
-    if (!jwt) return null;
+    const sub = jwt && this.payload(jwt)?.['sub'];
+    return typeof sub === 'string' && sub ? sub : null;
+  }
+
+  private payload(jwt: string): Record<string, unknown> | null {
     try {
-      const parts = jwt.split('.');
-      if (parts.length !== 3) return null;
-      const payload = JSON.parse(atob(parts[1].replace(/-/g, '+').replace(/_/g, '/')));
-      return typeof payload.sub === 'string' && payload.sub.length > 0 ? payload.sub : null;
+      const body = JSON.parse(atob(jwt.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
+      return typeof body.exp === 'number' ? body : null;
     } catch {
       return null;
     }

@@ -1,6 +1,6 @@
 # Vox — Standalone Real-Time WebSocket Chat Service
 
-Vox is a drop-in, standalone 1-on-1 messaging microservice built with **Java 21, Spring Boot 3.3.5, PostgreSQL 16, Flyway, REST, and STOMP over WebSocket (`/ws`)**.
+Vox is a drop-in, standalone 1-on-1 messaging microservice built with **Java 21, Spring Boot 3.5, PostgreSQL 16, Flyway, REST, and STOMP over WebSocket (`/ws`)**.
 
 It is designed to plug directly into **Authy** (or any HS256 JWT issuer) with zero database coupling: share the same `JWT_SECRET`, and any authenticated user can immediately open conversations, exchange text/image messages, and receive live typing and read receipts.
 
@@ -53,9 +53,12 @@ Connect to `ws://localhost:8082/ws` with native header `Authorization: Bearer <a
 | **Subscribe** | `/user/queue/dm` | Incoming & echoed `MessageResponse` objects |
 | **Subscribe** | `/user/queue/typing` | `{"sender": "<userId>", "typing": true\|false}` |
 | **Subscribe** | `/user/queue/read` | `{"reader": "<userId>", "count": 3}` |
+| **Subscribe** | `/user/queue/errors` | `{"message": "..."}` when a published message is refused |
 | **Publish** | `/app/dm.send` | `{"receiverId": "<userId>", "type": "TEXT", "content": "Hello"}` |
 | **Publish** | `/app/dm.typing` | `{"receiverId": "<userId>", "typing": true}` |
 | **Publish** | `/app/dm.read` | `{"partner": "<userId>"}` |
+
+Any other destination is refused and the connection is closed: the broker would otherwise let a client subscribe to `/queue/**` and read everyone's messages. The connection also closes once its token expires.
 
 ---
 
@@ -65,3 +68,13 @@ Connect to `ws://localhost:8082/ws` with native header `Authorization: Bearer <a
 cd backend
 mvn test
 ```
+
+Needs Docker: Testcontainers starts PostgreSQL for the integration tests.
+
+---
+
+## Known limits
+
+- The in-memory STOMP broker and rate limiter work on one instance. Scaling out needs a broker relay (RabbitMQ) and a shared store.
+- Vox verifies tokens locally, so an access token revoked by an Authy logout still works here until it expires (15 minutes at most).
+- Uploaded images are public to anyone who has their random URL.

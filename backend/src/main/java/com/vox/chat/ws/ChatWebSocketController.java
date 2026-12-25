@@ -1,5 +1,8 @@
 package com.vox.chat.ws;
 
+import com.vox.common.ApiException;
+import org.springframework.messaging.handler.annotation.MessageExceptionHandler;
+import org.springframework.messaging.simp.annotation.SendToUser;
 import com.vox.chat.dto.SendMessageRequest;
 import com.vox.chat.dto.TypingEvent;
 import com.vox.chat.service.ChatService;
@@ -25,6 +28,13 @@ public class ChatWebSocketController {
   public void send(@Payload SendMessageRequest req, Principal principal) {
     if (principal == null) return;
     chatService.send(principal.getName(), req);
+  }
+
+  /** Tells the sender why a frame was refused instead of dropping it silently. */
+  @MessageExceptionHandler(ApiException.class)
+  @SendToUser(destinations = "/queue/errors", broadcast = false)
+  public Map<String, String> handleRejected(ApiException ex) {
+    return Map.of("message", ex.getMessage());
   }
 
   @MessageMapping("/dm.typing")

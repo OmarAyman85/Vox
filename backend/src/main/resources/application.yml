@@ -33,7 +33,7 @@ app:
     # Must match your auth provider's HS256 signing secret (e.g. Authy's JWT_SECRET)
     secret: ${JWT_SECRET}
   cors:
-    origins: ${CORS_ORIGINS:http://localhost:4200,http://localhost:4201,http://localhost:8070}
+    origins: ${CORS_ORIGINS:http://localhost:4200,http://localhost:4202}
   storage:
     local-path: ${STORAGE_LOCAL_PATH:./storage}
 
